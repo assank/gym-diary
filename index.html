@@ -61,7 +61,7 @@ textarea{width:100%;background:var(--surf);color:var(--text);border:1px solid va
 #status{color:var(--dim);font-size:12px;text-align:center;margin-top:10px}
 body.syncing #list,body.syncing #bad,body.syncing #note,body.syncing #cal{pointer-events:none;opacity:.45}
 body.calmode #days,body.calmode #banner,body.calmode #title,body.calmode #sub,body.calmode .bar,body.calmode #list,body.calmode #bad,body.calmode #note{display:none}
-body:not(.calmode) #cal,body:not(.calmode) #export,body:not(.calmode) #out{display:none}
+body:not(.calmode) #cal,body:not(.calmode) #import,body:not(.calmode) #in,body:not(.calmode) #export,body:not(.calmode) #out{display:none}
 .month{display:flex;align-items:center;justify-content:space-between;margin:8px 0}
 .month button{width:44px;height:44px;font-size:20px;background:none}
 .grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
@@ -92,6 +92,8 @@ body:not(.calmode) #cal,body:not(.calmode) #export,body:not(.calmode) #out{displ
 <button class="wide" id="bad">Плохой день (сон, еда, стресс)</button>
 <textarea id="note" rows="2" maxlength="300" placeholder="Заметка к тренировке"></textarea>
 <button class="wide" id="export" style="margin-top:8px">Выгрузить все записи</button>
+<button class="wide" id="import">Загрузить старые записи</button>
+<textarea id="in" rows="4" hidden placeholder="Вставь сюда данные и нажми кнопку ещё раз"></textarea>
 <textarea id="out" rows="8" hidden readonly></textarea>
 <div id="status"></div>
 <button id="timer" hidden></button>
@@ -103,9 +105,9 @@ const PROGRAM = [
   ['pulldown','Тяга верхнего блока к груди',3,8,10,'1–2',120,2.5],
   ['incline','Жим гантелей 30°',3,8,10,'1–2',150,1],
   ['row','Горизонтальная тяга блока',3,10,12,'1',120,2.5],
-  ['lateral','Махи в стороны',4,12,15,'0–1',90,1],
+  ['lateral','Махи на нижнем блоке',4,12,15,'0–1',90,1],
   ['curl45','Бицепс на скамье 45°',3,10,12,'1',90,1],
-  ['french','Французский жим из-за головы',3,10,12,'0–1',90,1]]},
+  ['french','Трицепс на блоке вниз',3,10,12,'0–1',90,2.5]]},
  {id:'la', short:'Вт Низ А', title:'Низ А + кор', weekday:2, ex:[
   ['legpress','Жим ногами',3,10,12,'1–2',150,5],
   ['rdl','Румынская тяга с гантелями',3,8,10,'1–2',120,1],
@@ -113,12 +115,12 @@ const PROGRAM = [
   ['calf','Подъёмы на носки стоя',3,12,15,'0',90,5],
   ['deadbug','Мёртвый жук (на сторону)',3,10,12,'',60,0]]},
  {id:'ub', short:'Чт Верх Б', title:'Верх Б', weekday:4, ex:[
-  ['trow','Тяга Т-грифа с упором грудью',4,8,10,'1',120,2.5],
-  ['bench','Жим лёжа',3,8,10,'1–2',120,2.5],
+  ['trow','Т-тяга на блоке, широким, со скамьи',4,8,10,'1',120,2.5],
+  ['bench','Жим гантелей лёжа',3,8,10,'1–2',120,1],
   ['pullpar','Верхний блок параллельным хватом',3,10,12,'1',120,2.5],
   ['reverse','Обратная бабочка',4,12,15,'0–1',90,2.5],
   ['hammer','Молоты с гантелями',3,10,12,'0–1',90,1],
-  ['pushdown','Трицепс на блоке',3,12,15,'0–1',90,2.5]]},
+  ['pushdown','Трицепс за головой на блоке',3,12,15,'0–1',90,2.5]]},
  {id:'lb', short:'Пт Низ Б', title:'Низ Б + кор', weekday:5, ex:[
   ['bulgarian','Болгарские приседания (на ногу)',3,8,10,'1–2',120,1],
   ['legcurl','Сгибания ног сидя',3,10,12,'0–1',120,5],
@@ -208,7 +210,7 @@ function history(exId){
     .filter(s=>s.day===dayId && s.d<date && doneSets(s.ex[exId]).length)
     .sort((a,b)=>b.d.localeCompare(a.d));
 }
-const fmt = (sets,step) => sets.map(([w,r])=>step?`${w}×${r}`:`${r}`).join(' · ');
+const fmt = (sets,step) => sets.map(([w,r])=>step?`${w}×${r||'?'}`:`${r||'?'}`).join(' · ');
 const round = v => Math.round(v*100)/100;
 const topped = (prev,n,max) => prev.length>=n && prev.every(p=>p[1]>=max);
 const mmss = sec => `${Math.floor(sec/60)}:${pad(sec%60)}`;
@@ -216,7 +218,10 @@ const mmss = sec => `${Math.floor(sec/60)}:${pad(sec%60)}`;
 const score = (sets,step) => step ? Math.max(...sets.map(([w,r])=>w*(1+r/30))) : sets.reduce((a,q)=>a+q[1],0);
 function trend(list,i,id,step){
   if(!list[i+1]) return ' ';
-  const a=score(doneSets(list[i].ex[id]),step), b=score(doneSets(list[i+1].ex[id]),step);
+  const x=doneSets(list[i].ex[id]), y=doneSets(list[i+1].ex[id]);
+  // если повторы где-то не записаны, сравниваем только вес
+  const noReps=step && x.concat(y).some(q=>!q[1]);
+  const a=noReps?Math.max(...x.map(q=>q[0])):score(x,step), b=noReps?Math.max(...y.map(q=>q[0])):score(y,step);
   return a>b*1.005?'↑':a<b*.995?'↓':'=';
 }
 // черновик создаётся в памяти, на диск попадает только после первого действия
@@ -231,7 +236,7 @@ function entry(x){
     s.ex[id] = {n:'', s:Array.from({length:n},(_,i)=>{
       const p = prev[i] || prev[prev.length-1];
       if(!p) return [0,min,0];
-      return add ? [round(p[0]+step),min,0] : [p[0],p[1],0];
+      return add ? [round(p[0]+step),min,0] : [p[0],p[1]||min,0];
     })};
   }
   return s.ex[id];
@@ -469,6 +474,21 @@ $('export').onclick=()=>{
   (navigator.clipboard?navigator.clipboard.writeText(text):Promise.reject())
     .then(()=>$('status').textContent='Скопировано, вставь в чат с Claude')
     .catch(()=>$('status').textContent='Выдели текст выше и скопируй');
+};
+
+// добавление старых записей: существующие отметки не затираются
+$('import').onclick=()=>{
+  const box=$('in');
+  if(box.hidden){ box.hidden=false; box.focus(); return; }
+  let data;
+  try{ data=Object.entries(JSON.parse(box.value)); }catch(e){ $('status').textContent='Не получилось прочитать данные'; return; }
+  let added=0;
+  for(const [k,v] of data){
+    if(!/^s_\d{4}-\d\d-\d\d_[a-z]+$/.test(k) || !v || !v.ex || !dayOf(v.day)) continue;
+    sessions[k]=merge(sessions[k],v); dirty.add(k); added++;
+  }
+  local.write(); flush(); drafts={}; box.value=''; box.hidden=true;
+  renderCal(); $('status').textContent=`Добавлено тренировок: ${added}`;
 };
 
 // какой день открыть: по календарю, в дни отдыха ближайший следующий

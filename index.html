@@ -61,6 +61,14 @@ textarea{width:100%;background:var(--surf);color:var(--text);border:1px solid va
 #status{color:var(--dim);font-size:12px;text-align:center;margin-top:10px}
 body.syncing #list,body.syncing #bad,body.syncing #note,body.syncing #cal{pointer-events:none;opacity:.45}
 body.calmode #days,body.calmode #banner,body.calmode #title,body.calmode #sub,body.calmode .bar,body.calmode #list,body.calmode #bad,body.calmode #note{display:none}
+body.measmode #days,body.measmode #banner,body.measmode #title,body.measmode #sub,body.measmode .bar,body.measmode #list,body.measmode #bad,body.measmode #note{display:none}
+body:not(.measmode) #meas{display:none}
+.mrow{display:flex;align-items:center;gap:10px;margin-top:8px}
+.mrow label{flex:1;color:var(--dim);font-size:14px}
+.mrow input{width:110px;background:var(--surf);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:600 18px var(--mono);text-align:right}
+.swap{display:flex;gap:8px;margin-top:8px}
+.swap input{flex:1;background:var(--surf);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
+.danger{color:#ff8a7a}
 body:not(.calmode) #cal,body:not(.calmode) #import,body:not(.calmode) #in,body:not(.calmode) #export,body:not(.calmode) #out{display:none}
 .month{display:flex;align-items:center;justify-content:space-between;margin:8px 0}
 .month button{width:44px;height:44px;font-size:20px;background:none}
@@ -81,7 +89,7 @@ body:not(.calmode) #cal,body:not(.calmode) #import,body:not(.calmode) #in,body:n
 </style>
 </head>
 <body>
-<div class="tabs"><button id="tabGym" class="on">Тренировка</button><button id="tabCal">Календарь</button></div>
+<div class="tabs"><button id="tabGym" class="on">Тренировка</button><button id="tabCal">Календарь</button><button id="tabMeas">Замеры</button></div>
 <nav class="days" id="days"></nav>
 <h1 id="title"></h1>
 <div class="sub" id="sub"></div>
@@ -89,6 +97,7 @@ body:not(.calmode) #cal,body:not(.calmode) #import,body:not(.calmode) #in,body:n
 <div class="bar"><i id="fill"></i></div>
 <main id="list"></main>
 <section id="cal"></section>
+<section id="meas"></section>
 <button class="wide" id="bad">Плохой день (сон, еда, стресс)</button>
 <textarea id="note" rows="2" maxlength="300" placeholder="Заметка к тренировке"></textarea>
 <button class="wide" id="export" style="margin-top:8px">Выгрузить все записи</button>
@@ -191,6 +200,7 @@ const call = (fn,...a) => new Promise((res,rej)=>cloud[fn](...a,(err,v)=>err?rej
 function merge(mine, theirs){
   if(!mine) return theirs;
   const [a,b] = mine.u > theirs.u ? [mine,theirs] : [theirs,mine];
+  if(a.del) return a;
   let changed=false;
   for(const id in b.ex){
     const x=a.ex[id], y=b.ex[id];
@@ -203,7 +213,7 @@ async function sync(){
   await srvSync();
   if(!cloud){ $('status').textContent=srvOk?'Синхронизировано':'Записи хранятся только на этом устройстве'; if(srvOk) srvFlush(); return srvOk; }
   try{
-    const keys = (await call('getKeys')).filter(k=>k.startsWith('s_'));
+    const keys = (await call('getKeys')).filter(k=>/^[sm]_/.test(k));
     const remote = {};
     for(let i=0;i<keys.length;i+=50){
       const items = await call('getItems', keys.slice(i,i+50));
@@ -262,9 +272,13 @@ function trend(list,i,id,step){
   const a=noReps?Math.max(...x.map(q=>q[0])):score(x,step), b=noReps?Math.max(...y.map(q=>q[0])):score(y,step);
   return a>b*1.005?'↑':a<b*.995?'↓':'=';
 }
+const slug = n => n.toLowerCase().replace(/[^a-zа-я0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,24);
+// замена упражнения в конкретной тренировке: s.sub = {исходный id: {id, name}}
+const eff = (s,x) => { const u=s.sub && s.sub[x[0]]; if(!u) return x; const r=[u.id,u.name,...x.slice(2)]; r.orig=x[0]; return r; };
+const exs = (s,day) => day.ex.map(x=>eff(s,x));
 // черновик создаётся в памяти, на диск попадает только после первого действия
 function current(){
-  return sessions[key()] || drafts[key()] || (drafts[key()]={d:date, day:dayId, bad:0, n:'', u:0, ex:{}});
+  const sx=sessions[key()]; return (sx && !sx.del && sx) || drafts[key()] || (drafts[key()]={d:date, day:dayId, bad:0, n:'', u:0, ex:{}});
 }
 function entry(x){
   const [id,,n,min,max,,,step] = x, s=current();
@@ -376,7 +390,23 @@ function card(x, index){
   noteBtn.onclick=()=>{ area.hidden=!area.hidden; if(!area.hidden) area.focus(); };
   const h=el('div','hist', hist.length ? hist.slice(0,8).map((q,i)=>`${trend(hist,i,id,step)} ${nice(q.d)}  ${fmt(doneSets(q.ex[id]),step)}${q.ex[id].n?' — '+q.ex[id].n:''}`).join('\n') : 'Пока пусто');
   h.hidden=true; histBtn.onclick=()=>h.hidden=!h.hidden;
-  links.append(noteBtn,histBtn); body.append(links,area,h);
+  const swapBtn=el('button','',x.orig?'заменено':'заменить'), swap=el('div','swap'); swap.hidden=true;
+  const origId=x.orig||id, origName=PROGRAM.flatMap(p=>p.ex).find(q=>q[0]===origId)[1];
+  const swapIn=el('input'); swapIn.placeholder='Что делаешь вместо этого?'; swapIn.maxLength=60;
+  const swapOk=el('button','','ОК');
+  swapOk.onclick=()=>{
+    const v=swapIn.value.trim(); if(!v) return;
+    if(doneSets(data()).length){ $('status').textContent='Сначала сними отметки с этого упражнения'; return; }
+    const s=current(); s.sub=s.sub||{}; s.sub[origId]={id:'c_'+slug(v),name:v}; save(); render();
+  };
+  swap.append(swapIn,swapOk);
+  if(x.orig){
+    const back=el('button','','вернуть: '+origName);
+    back.onclick=()=>{ if(doneSets(data()).length){ $('status').textContent='Сначала сними отметки'; return; } const s=current(); delete s.sub[origId]; save(); render(); };
+    swap.append(back);
+  }
+  swapBtn.onclick=()=>{ swap.hidden=!swap.hidden; if(!swap.hidden) swapIn.focus(); };
+  links.append(noteBtn,histBtn,swapBtn); body.append(links,swap,area,h);
   c.paint=paint;
   if(full()) c.classList.add('fold');
   return c;
@@ -384,7 +414,7 @@ function card(x, index){
 function progress(){
   const day=PROGRAM.find(p=>p.id===dayId), s=current();
   let done=0,total=0,ex=0;
-  day.ex.forEach(x=>{
+  exs(s,day).forEach(x=>{
     const e=s.ex[x[0]], d=doneSets(e).length;
     done+=d; total+=x[2]; if(d>=x[2]) ex++;
   });
@@ -406,7 +436,7 @@ function render(){
   $('title').textContent=day.title;
   $('banner').hidden=date===today;
   $('banner').textContent=`Правка за ${nice(date)} · вернуться к сегодня`;
-  const cards=day.ex.map(card);
+  const cards=exs(s,day).map(card);
   $('list').replaceChildren(...cards);
   cards.forEach(c=>c.paint());
   $('bad').classList.toggle('on',!!s.bad);
@@ -415,11 +445,12 @@ function render(){
 // ---------- календарь ----------
 const MONTHS=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 const dayOf = id => PROGRAM.find(p=>p.id===id);
-const count = s => dayOf(s.day).ex.reduce((n,x)=>n+doneSets(s.ex[x[0]]).length,0);
+const count = s => exs(s,dayOf(s.day)).reduce((n,x)=>n+doneSets(s.ex[x[0]]).length,0);
 const trained = () => Object.values(sessions).filter(s=>dayOf(s.day) && count(s)).sort((a,b)=>a.d.localeCompare(b.d));
-function showTab(cal){
-  document.body.classList.toggle('calmode',cal);
-  $('tabCal').classList.toggle('on',cal); $('tabGym').classList.toggle('on',!cal);
+function showTab(v){
+  const cal=v===true, meas=v==='meas';
+  document.body.classList.toggle('calmode',cal); document.body.classList.toggle('measmode',meas);
+  $('tabCal').classList.toggle('on',cal); $('tabMeas').classList.toggle('on',meas); $('tabGym').classList.toggle('on',!cal&&!meas);
   $('out').hidden=true; stopRest(); scrollTo(0,0);
 }
 function openSession(d,id){ date=d; dayId=id; showTab(false); render(); }
@@ -447,14 +478,22 @@ function renderCal(){
   here.forEach(s=>{
     const c=el('div','card'), day=dayOf(s.day);
     c.append(el('div','name',`${nice(s.d)} · ${day.title}${s.bad?' · плохой день':''}`));
-    day.ex.forEach(x=>{
+    exs(s,day).forEach(x=>{
       const e=s.ex[x[0]]; if(!e) return;
       const sets=doneSets(e); if(!sets.length && !e.n) return;
       c.append(el('div','prev',`${x[1]}: ${fmt(sets,x[7])}${e.n?' — '+e.n:''}`));
     });
     if(s.n) c.append(el('div','prev','Заметка: '+s.n));
     const edit=el('button','wide','Открыть и изменить'); edit.style.margin='10px 0 0';
-    edit.onclick=()=>openSession(s.d,s.day); c.append(edit); info.append(c);
+    edit.onclick=()=>openSession(s.d,s.day);
+    const del=el('button','wide danger','Удалить тренировку'); del.style.margin='8px 0 0'; let armed=0;
+    del.onclick=()=>{
+      if(!armed){ armed=1; del.textContent='Точно удалить? Нажми ещё раз'; setTimeout(()=>{ armed=0; del.textContent='Удалить тренировку'; },4000); return; }
+      const k=`s_${s.d}_${s.day}`;
+      sessions[k]={d:s.d,day:s.day,bad:0,n:'',u:Date.now(),ex:{},del:1};
+      local.write(); dirty.add(k); sdirty.add(k); flush(); renderCal();
+    };
+    c.append(edit,del); info.append(c);
   });
   if(!here.length){
     const c=el('div','card');
@@ -473,6 +512,39 @@ function renderCal(){
     el('div','stats',`Эта неделя ${week}/${PROGRAM.length} · месяц ${inMonth}`), info);
 }
 $('tabCal').onclick=()=>{ picked=date; month=new Date(+picked.slice(0,4), +picked.slice(5,7)-1, 1); showTab(true); renderCal(); };
+const MFIELDS=[['weight','Вес, кг'],['waist','Талия, см'],['chest','Грудь, см'],['shoulders','Плечи, см'],['arm','Рука, см'],['thigh','Бедро, см'],['hips','Ягодицы, см']];
+const measList = () => Object.values(sessions).filter(s=>s.m).sort((a,b)=>a.d.localeCompare(b.d));
+function renderMeas(){
+  const list=measList(), last=list.filter(s=>s.d<today).pop(), mine=sessions['m_'+today], inputs={};
+  const form=el('div');
+  form.append(el('div','stats',`Замеры · ${nice(today)}`), el('div','prev','Утром, до еды. Заполняй только то, что измерил.'));
+  MFIELDS.forEach(([k,label])=>{
+    const row=el('div','mrow'), inp=el('input'); inp.inputMode='decimal';
+    inp.value=mine&&mine.m[k]!=null?mine.m[k]:'';
+    const lv=[...list].reverse().find(s=>s.d<today&&s.m[k]!=null);
+    inp.placeholder=lv?String(lv.m[k]):'';
+    row.append(el('label','',label),inp); form.append(row); inputs[k]=inp;
+  });
+  const save=el('button','wide on','Сохранить замеры');
+  save.onclick=()=>{
+    const m=Object.assign({},mine&&mine.m);
+    for(const [k] of MFIELDS){ const v=parseFloat(inputs[k].value.replace(',','.')); if(v>0&&v<1000) m[k]=v; else if(inputs[k].value==='') delete m[k]; }
+    if(!Object.keys(m).length){ $('status').textContent='Впиши хотя бы одно число'; return; }
+    const k='m_'+today;
+    sessions[k]={d:today,u:Date.now(),m}; local.write(); dirty.add(k); sdirty.add(k); flush();
+    $('status').textContent='Замеры сохранены'; renderMeas();
+  };
+  form.append(save);
+  const hist=el('div'); hist.append(el('div','stats','История'));
+  const rows=[...list].reverse().slice(0,12);
+  if(!rows.length) hist.append(el('div','prev','Пока пусто'));
+  rows.forEach(s=>{
+    const parts=MFIELDS.filter(([k])=>s.m[k]!=null).map(([k,l])=>`${l.split(',')[0].toLowerCase()} ${s.m[k]}`);
+    hist.append(el('div','prev',`${nice(s.d)}  ${parts.join(' · ')}`));
+  });
+  $('meas').replaceChildren(form,hist);
+}
+$('tabMeas').onclick=()=>{ showTab('meas'); renderMeas(); };
 $('tabGym').onclick=$('banner').onclick=()=>{ date=today; dayId=pickDay(); stopRest(); showTab(false); render(); };
 
 $('bad').onclick=()=>{ const s=current(); s.bad=s.bad?0:1; save(); $('bad').classList.toggle('on',!!s.bad); };
@@ -497,7 +569,7 @@ function exportText(){
   Object.values(sessions).sort((a,b)=>a.d.localeCompare(b.d)).forEach(s=>{
     const day=PROGRAM.find(p=>p.id===s.day); if(!day) return;
     const own=[];
-    day.ex.forEach(x=>{
+    exs(s,day).forEach(x=>{
       const e=s.ex[x[0]]; if(!e) return;
       const sets=doneSets(e); if(!sets.length && !e.n) return;
       own.push(`${s.d} | ${day.title} | ${x[1]} | ${fmt(sets,x[7])}${e.n?' | '+e.n:''}`);
@@ -556,6 +628,7 @@ function refresh(){
   if(date===today) dayId=pickDay();
   render();
   if(document.body.classList.contains('calmode')) renderCal();
+  if(document.body.classList.contains('measmode')) renderMeas();
 }
 sync().then(ok=>{
   unlock();

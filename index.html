@@ -128,6 +128,18 @@ const PROGRAM = [
   ['rkc','Планка RKC',3,25,30,'',60,0,'сек']]}
 ];
 
+// плитки блоков, кг с наклеек на тренажёрах
+const STACKS={
+ s1:[4.5,9,13.6,18.1,22.7,27.2,31.7,36.2,40.8,45.3,49.8,56.7,63.5,70.3,77.1,83.9,90.7,97.5,104.3,111.1,117.9], // трицепс, Т-тяга
+ s2:[4.5,9,13.6,18.1,22.7,27.2,31.7,36.2,40.8,45.3,49.8,54.4,58.9,63.5,68,72.5,77,81.5,86,90.5,95.1,99.7,104.2,108.7,113.4,117.9,122.3,126.8,131.5,136.1,140.6] // вертикальная тяга
+};
+const STACK_OF={trow:'s1',pushdown:'s1',french:'s1',pulldown:'s2',pullpar:'s2',row:'s2'};
+function nextWeight(w,dir,id,step){
+  const st=STACKS[STACK_OF[id]];
+  if(!st) return Math.max(0,Math.round((w+dir*step)*100)/100);
+  if(dir>0){ const n=st.find(q=>q>w+0.05); return n===undefined?w:n; }
+  const lower=st.filter(q=>q<w-0.05); return lower.length?lower[lower.length-1]:0;
+}
 const tg = window.Telegram && Telegram.WebApp;
 const cloud = tg && tg.initData && tg.isVersionAtLeast('6.9') ? tg.CloudStorage : null;
 const $ = id => document.getElementById(id);
@@ -150,6 +162,30 @@ const local = {
   read(){ try{ return JSON.parse(localStorage.getItem('gym')) || {}; }catch(e){ return {}; } },
   write(){ try{ localStorage.setItem('gym', JSON.stringify(sessions)); }catch(e){} }
 };
+// второе хранилище: Cloudflare Worker (оттуда записи читает и ассистент). Подпись Telegram идёт в заголовке
+const API='https://gym-diary-sync.gymkzm.workers.dev';
+const srv = tg && tg.initData ? async (path,body)=>{
+  const r=await fetch(API+path,{method:body?'POST':'GET',headers:{'x-init':tg.initData,...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+  if(!r.ok) throw new Error(r.status); return r.json();
+} : null;
+let sdirty = new Set(), srvOk = false;
+async function srvSync(){
+  if(!srv) return;
+  try{
+    const remote = await srv('/all');
+    for(const k in remote) sessions[k]=merge(sessions[k],remote[k]);
+    for(const k in sessions) if(!remote[k] || sessions[k].u > remote[k].u) sdirty.add(k);
+    srvOk = true; local.write();
+  }catch(e){ srvOk = false; }
+}
+async function srvFlush(){
+  if(!srv) return;
+  for(const k of [...sdirty]){
+    sdirty.delete(k);
+    try{ await srv('/put',{key:k,value:sessions[k]}); srvOk=true; }
+    catch(e){ sdirty.add(k); srvOk=false; }
+  }
+}
 const call = (fn,...a) => new Promise((res,rej)=>cloud[fn](...a,(err,v)=>err?rej(err):res(v)));
 // новее побеждает, но пустое упражнение не должно затирать то, где есть отметки
 function merge(mine, theirs){
@@ -164,7 +200,8 @@ function merge(mine, theirs){
   return a;
 }
 async function sync(){
-  if(!cloud){ $('status').textContent='Записи хранятся только на этом устройстве'; return false; }
+  await srvSync();
+  if(!cloud){ $('status').textContent=srvOk?'Синхронизировано':'Записи хранятся только на этом устройстве'; if(srvOk) srvFlush(); return srvOk; }
   try{
     const keys = (await call('getKeys')).filter(k=>k.startsWith('s_'));
     const remote = {};
@@ -178,12 +215,13 @@ async function sync(){
     // то, что не успело уйти в облако в прошлый раз
     for(const k in sessions) if(!remote[k] || sessions[k].u > remote[k].u) dirty.add(k);
     local.write(); flush();
-    $('status').textContent='Синхронизировано с Telegram';
+    $('status').textContent='Синхронизировано с Telegram'+(srvOk?' и сервером':'');
     return true;
   }catch(e){ $('status').textContent='Облако недоступно, пишу на устройство'; return false; }
 }
 async function flush(){
   clearTimeout(saveTimer);
+  srvFlush();
   if(!cloud) return;
   for(const k of [...dirty]){
     dirty.delete(k);
@@ -194,7 +232,7 @@ async function flush(){
 function save(){
   const k = key(), x = current();
   sessions[k] = x; delete drafts[k];
-  x.u = Date.now(); local.write(); dirty.add(k);
+  x.u = Date.now(); local.write(); dirty.add(k); sdirty.add(k);
   clearTimeout(saveTimer); saveTimer=setTimeout(flush,700);
 }
 // если приложение провисело открытым до следующего дня, начинаем заново
@@ -236,7 +274,7 @@ function entry(x){
     s.ex[id] = {n:'', s:Array.from({length:n},(_,i)=>{
       const p = prev[i] || prev[prev.length-1];
       if(!p) return [0,min,0];
-      return add ? [round(p[0]+step),min,0] : [p[0],p[1]||min,0];
+      return add ? [nextWeight(p[0],1,id,step),min,0] : [p[0],p[1]||min,0];
     })};
   }
   return s.ex[id];
@@ -288,7 +326,7 @@ function card(x, index){
     const prev=doneSets(hist[0].ex[id]);
     body.append(el('div','prev',`${nice(hist[0].d)}: ${fmt(prev,step)}${hist[0].bad?' (плохой день)':''}`));
     if(topped(prev,n,max))
-      body.append(el('div','up', step?`↑ +${step} кг: прошлый раз все подходы на ${max}`:`Все подходы на ${max}: можно усложнить`));
+      body.append(el('div','up', step?`↑ ${STACK_OF[id]?'следующая плитка':'+'+step+' кг'}: прошлый раз все подходы на ${max}`:`Все подходы на ${max}: можно усложнить`));
   }
   const rows=data().s.map((_,i)=>{
     const row=el('div','row'+(step?'':' solo'));
@@ -296,7 +334,7 @@ function card(x, index){
     let w;
     if(step){
       w=stepper('кг',
-        d=>{ setValue(data(),i,0,Math.max(0,round(get()[0]+d*step))); paint(); },
+        d=>{ setValue(data(),i,0,nextWeight(get()[0],d,id,step)); paint(); },
         v=>{ setValue(data(),i,0,v); paint(); });
       row.append(w.box);
     }
@@ -353,13 +391,15 @@ function progress(){
   $('fill').style.width=`${100*done/total}%`;
   $('list').querySelectorAll('.row.cur').forEach(r=>r.classList.remove('cur'));
   const cur=$('list').querySelector('.row:not(.ok)'); if(cur) cur.classList.add('cur');
-  const rest=!PROGRAM.some(p=>p.weekday===now.getDay());
-  $('sub').textContent=`${nice(date)} · ${done===total?'тренировка закрыта':`упражнений ${ex} из ${day.ex.length}`}${date===today&&rest&&!done?' · сегодня по плану отдых':''}`;
+  $('sub').textContent=`${nice(date)} · ${done===total?'тренировка закрыта':`упражнений ${ex} из ${day.ex.length}`}`;
 }
+const weekStart = () => iso(new Date(now.getFullYear(), now.getMonth(), now.getDate()-(now.getDay()+6)%7));
+const weekDone = () => new Set(trained().filter(s=>s.d>=weekStart() && s.d<=today).map(s=>s.day));
 function render(){
   const day=PROGRAM.find(p=>p.id===dayId), s=current();
+  const doneWeek=weekDone(), suggested=pickDay();
   $('days').replaceChildren(...PROGRAM.map(p=>{
-    const b=el('button',(p.id===dayId?'on':'')+(p.weekday===now.getDay()?' today':''),p.short);
+    const b=el('button',(p.id===dayId?'on':'')+(p.id===suggested?' today':''),p.title.replace(' + кор','')+(doneWeek.has(p.id)?' ✓':''));
     b.onclick=()=>{ dayId=p.id; stopRest(); render(); scrollTo(0,0); };
     return b;
   }));
@@ -396,7 +436,7 @@ function renderCal(){
     const dt=new Date(y,m,n), d=iso(dt), here=all.filter(s=>s.d===d), planned=PROGRAM.find(p=>p.weekday===dt.getDay());
     let cls='';
     if(here.length) cls=here.some(s=>count(s)>=dayOf(s.day).ex.reduce((a,x)=>a+x[2],0))?'full':'part';
-    else if(planned && d>=first && d<today) cls='miss';
+    
     if(d===today) cls+=' today';
     if(d===picked) cls+=' sel';
     const b=el('button',cls,n); b.onclick=()=>{ picked=d; renderCal(); }; grid.append(b);
@@ -485,17 +525,19 @@ $('import').onclick=()=>{
   let added=0;
   for(const [k,v] of data){
     if(!/^s_\d{4}-\d\d-\d\d_[a-z]+$/.test(k) || !v || !v.ex || !dayOf(v.day)) continue;
-    sessions[k]=merge(sessions[k],v); dirty.add(k); added++;
+    sessions[k]=merge(sessions[k],v); dirty.add(k); sdirty.add(k); added++;
   }
   local.write(); flush(); drafts={}; box.value=''; box.hidden=true;
   renderCal(); $('status').textContent=`Добавлено тренировок: ${added}`;
 };
 
-// какой день открыть: по календарю, в дни отдыха ближайший следующий
+// какой день открыть: если сегодня уже начал, то его; иначе следующий по очереди после последней
+const ORDER=PROGRAM.map(p=>p.id);
 function pickDay(){
-  // если сегодня уже что-то делал, открываем это
-  const started=Object.values(sessions).filter(s=>s.d===today && Object.values(s.ex).some(e=>doneSets(e).length)).sort((a,b)=>b.u-a.u)[0];
+  const started=Object.values(sessions).filter(s=>s.d===today && dayOf(s.day) && count(s)).sort((a,b)=>b.u-a.u)[0];
   if(started) return started.day;
+  const last=trained().filter(s=>s.d<today).pop();
+  if(last) return ORDER[(ORDER.indexOf(last.day)+1)%ORDER.length];
   for(let i=0;i<7;i++){
     const p=PROGRAM.find(p=>p.weekday===(now.getDay()+i)%7);
     if(p) return p.id;
